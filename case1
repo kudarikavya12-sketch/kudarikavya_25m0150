@@ -1,0 +1,1304 @@
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+
+import scipy.stats as stats
+
+import yfinance as yf
+
+plt.style.use("ggplot")
+
+plt.rcParams["figure.figsize"] = (14,6)
+plt.rcParams["axes.grid"] = True
+plt.rcParams["grid.alpha"] = 0.3
+
+pd.set_option("display.max_columns",50)
+pd.set_option("display.width",150)
+
+print("Libraries Loaded Successfully")
+
+# ========================
+# DOWNLOAD MARKET DATA
+# ========================
+
+tickers = {
+    "NIFTY":"^NSEI",
+    "GOLD":"GOLDBEES.NS",
+    "BOND":"LIQUIDBEES.NS",
+    "VIX":"^INDIAVIX"
+}
+
+start_date = "2014-01-01"
+end_date = "2025-01-01"
+
+raw = yf.download(
+    list(tickers.values()),
+    start=start_date,
+    end=end_date,
+    auto_adjust=True,
+    progress=False
+)
+
+print(raw.head())
+
+# ================================
+# EXTRACT ADJUSTED CLOSE PRICES
+# ================================
+
+prices = raw["Close"].copy()
+
+prices.columns = tickers.keys()
+
+print(prices.head())
+
+print("\nShape :", prices.shape)
+
+print("\nMissing Values")
+
+print(prices.isna().sum())
+
+# ============================================================
+# HANDLE MISSING VALUES
+# ============================================================
+
+prices = prices.ffill().dropna()
+
+print(prices.isna().sum())
+
+print("\nFinal Shape")
+
+print(prices.shape)
+
+# ============================================================
+# PRICE CHART
+# ============================================================
+
+fig,ax = plt.subplots(figsize=(15,6))
+
+for col in prices.columns:
+    ax.plot(prices.index,prices[col],label=col)
+
+ax.set_title("Daily Closing Prices")
+
+ax.legend()
+
+plt.show()
+# ============================================================
+# DAILY LOG RETURNS
+# ============================================================
+
+returns = np.log(prices/prices.shift(1))
+
+returns = returns.dropna()
+
+print(returns.head())
+# ============================================================
+# RETURNS
+# ============================================================
+
+fig,ax = plt.subplots(figsize=(15,6))
+
+for col in ["NIFTY","GOLD","BOND"]:
+    ax.plot(
+        returns.index,
+        returns[col],
+        label=col,
+        linewidth=0.8
+    )
+
+ax.set_title("Daily Log Returns")
+
+ax.legend()
+
+plt.show()
+
+# ============================================================
+# SUMMARY STATISTICS
+# ============================================================
+
+summary = pd.DataFrame(index=returns.columns)
+
+summary["Mean"] = returns.mean()
+
+summary["Std"] = returns.std()
+
+summary["Skewness"] = returns.skew()
+
+summary["Kurtosis"] = returns.kurtosis()
+
+summary["Minimum"] = returns.min()
+
+summary["Maximum"] = returns.max()
+
+print(summary.round(4))
+
+# ============================================================
+# CORRELATION MATRIX
+# ============================================================
+
+corr = returns.corr()
+
+print(corr.round(3))
+
+fig,ax = plt.subplots(figsize=(7,6))
+
+im = ax.imshow(corr,cmap="coolwarm",vmin=-1,vmax=1)
+
+ax.set_xticks(range(len(corr.columns)))
+ax.set_yticks(range(len(corr.columns)))
+
+ax.set_xticklabels(corr.columns)
+ax.set_yticklabels(corr.columns)
+
+plt.colorbar(im)
+
+plt.title("Correlation Matrix")
+
+plt.show()
+
+# ============================================================
+# RETURN DISTRIBUTIONS
+# ============================================================
+
+fig,axes = plt.subplots(2,2,figsize=(12,8))
+
+assets = returns.columns
+
+for ax,asset in zip(axes.flatten(),assets):
+
+    ax.hist(
+        returns[asset],
+        bins=50,
+        density=True,
+        alpha=0.7
+    )
+
+    mu = returns[asset].mean()
+    sigma = returns[asset].std()
+
+    x = np.linspace(
+        returns[asset].min(),
+        returns[asset].max(),
+        200
+    )
+
+    ax.plot(
+        x,
+        stats.norm.pdf(x,mu,sigma),
+        linewidth=2
+    )
+
+    ax.set_title(asset)
+
+plt.tight_layout()
+
+plt.show()
+
+# ============================================================
+# SAVE DATA
+# ============================================================
+
+master_df = prices.copy()
+
+master_df.to_csv("market_prices.csv")
+
+returns.to_csv("market_returns.csv")
+
+print("Data Saved Successfully")
+
+# ============================================================
+# FINAL CHECK
+# ============================================================
+
+print(master_df.head())
+
+print()
+
+print(returns.head())
+
+print()
+
+print(master_df.describe())
+
+# ============================================================
+# STEP 2 : FEATURE ENGINEERING
+# ============================================================
+
+features = pd.DataFrame(index=returns.index)
+
+features["NIFTY_Return"] = returns["NIFTY"]
+features["GOLD_Return"] = returns["GOLD"]
+features["BOND_Return"] = returns["BOND"]
+
+print(features.head())
+
+# ============================================================
+# MOMENTUM FEATURES
+# ============================================================
+
+for window in [5, 21, 63, 126]:
+
+    features[f"Momentum_{window}"] = (
+        prices["NIFTY"]
+        .pct_change(window)
+        .reindex(features.index)
+    )
+
+print(features.filter(like="Momentum").head())
+
+# ============================================================
+# ROLLING VOLATILITY
+# ============================================================
+
+for window in [5, 21, 63]:
+
+    features[f"Volatility_{window}"] = (
+        returns["NIFTY"]
+        .rolling(window)
+        .std()
+        * np.sqrt(252)
+    )
+
+print(features.filter(like="Volatility").head())
+
+# ============================================================
+# MOVING AVERAGE DISTANCE
+# ============================================================
+
+ma50 = prices["NIFTY"].rolling(50).mean()
+ma200 = prices["NIFTY"].rolling(200).mean()
+
+features["MA50_Distance"] = (
+    (prices["NIFTY"] - ma50) / ma50
+).reindex(features.index)
+
+features["MA200_Distance"] = (
+    (prices["NIFTY"] - ma200) / ma200
+).reindex(features.index)
+
+print(features[["MA50_Distance","MA200_Distance"]].head())
+
+# ============================================================
+# ROLLING MAXIMUM DRAWDOWN
+# ============================================================
+
+rolling_max = prices["NIFTY"].rolling(252).max()
+
+drawdown = (
+    prices["NIFTY"] / rolling_max
+) - 1
+
+features["Rolling_Drawdown"] = drawdown.reindex(features.index)
+
+print(features["Rolling_Drawdown"].head())
+
+# ============================================================
+# INDIA VIX
+# ============================================================
+
+features["VIX"] = prices["VIX"].reindex(features.index)
+
+print(features["VIX"].head())
+
+# ============================================================
+# CLEAN FEATURE MATRIX
+# ============================================================
+
+features = features.dropna()
+
+print(features.shape)
+
+print(features.head())
+
+# ============================================================
+# FEATURE PLOTS
+# ============================================================
+
+cols = [
+    "Momentum_21",
+    "Volatility_21",
+    "MA50_Distance",
+    "Rolling_Drawdown",
+    "VIX"
+]
+
+fig, axes = plt.subplots(len(cols), 1, figsize=(14,12), sharex=True)
+
+for ax, col in zip(axes, cols):
+
+    ax.plot(features.index, features[col])
+
+    ax.set_title(col)
+
+plt.tight_layout()
+
+plt.show()
+
+# ============================================================
+# FEATURE CORRELATION
+# ============================================================
+
+corr = features.corr()
+
+fig, ax = plt.subplots(figsize=(10,8))
+
+im = ax.imshow(corr, cmap="coolwarm", vmin=-1, vmax=1)
+
+ax.set_xticks(range(len(corr.columns)))
+ax.set_xticklabels(corr.columns, rotation=90)
+
+ax.set_yticks(range(len(corr.columns)))
+ax.set_yticklabels(corr.columns)
+
+plt.colorbar(im)
+
+plt.title("Feature Correlation Matrix")
+
+plt.tight_layout()
+
+plt.show()
+
+# ============================================================
+# SAVE FEATURES
+# ============================================================
+
+features.to_csv("features.csv")
+
+print("Features saved successfully.")
+
+# ============================================================
+# FINAL FEATURE MATRIX
+# ============================================================
+
+print(features.info())
+
+print()
+
+print(features.describe().T)
+
+# ============================================================
+# STEP 3 : HIDDEN MARKOV MODEL
+# ============================================================
+
+from hmmlearn.hmm import GaussianHMM
+from sklearn.preprocessing import StandardScaler
+
+print("Libraries Imported")
+# ============================================================
+# SELECT FEATURES
+# ============================================================
+
+model_features = features[[
+    "NIFTY_Return",
+    "Momentum_21",
+    "Volatility_21",
+    "MA50_Distance",
+    "Rolling_Drawdown",
+    "VIX"
+]].copy()
+
+print(model_features.head())
+
+# ============================================================
+# STANDARDIZE FEATURES
+# ============================================================
+
+scaler = StandardScaler()
+
+X = scaler.fit_transform(model_features)
+
+print("Shape:", X.shape)
+
+# ============================================================
+# TRAIN HMM
+# ============================================================
+
+hmm_model = GaussianHMM(
+
+    n_components=3,
+
+    covariance_type="full",
+
+    n_iter=500,
+
+    random_state=42
+
+)
+
+hmm_model.fit(X)
+
+print("HMM Trained Successfully")
+
+# ============================================================
+# PREDICT STATES
+# ============================================================
+
+hidden_states = hmm_model.predict(X)
+
+model_features["State"] = hidden_states
+
+print(model_features.head())
+# ============================================================
+# TRANSITION MATRIX
+# ============================================================
+
+transition = pd.DataFrame(
+
+    hmm_model.transmat_,
+
+    columns=["State0","State1","State2"],
+
+    index=["State0","State1","State2"]
+
+)
+
+print(transition.round(3))
+# ============================================================
+# STATE SUMMARY
+# ============================================================
+
+summary = model_features.groupby("State").mean()
+
+print(summary.round(4))
+# ============================================================
+# LABEL STATES
+# ============================================================
+
+vol_rank = (
+
+    model_features
+
+    .groupby("State")["Volatility_21"]
+
+    .mean()
+
+    .sort_values()
+
+)
+
+state_labels = {
+
+    vol_rank.index[0]:"Bull",
+
+    vol_rank.index[1]:"Bear",
+
+    vol_rank.index[2]:"Crisis"
+
+}
+
+model_features["Regime"] = (
+
+    model_features["State"]
+
+    .map(state_labels)
+
+)
+
+print(model_features["Regime"].value_counts())
+# ============================================================
+# PRICE WITH REGIMES
+# ============================================================
+
+plot_df = prices.loc[model_features.index]
+
+colors = {
+
+    "Bull":"green",
+
+    "Bear":"orange",
+
+    "Crisis":"red"
+
+}
+
+fig,ax = plt.subplots(figsize=(16,6))
+
+ax.plot(
+
+    plot_df.index,
+
+    plot_df["NIFTY"],
+
+    color="black",
+
+    linewidth=1
+
+)
+
+for regime,color in colors.items():
+
+    mask = model_features["Regime"] == regime
+
+    ax.scatter(
+
+        plot_df.index[mask],
+
+        plot_df["NIFTY"][mask],
+
+        color=color,
+
+        s=6,
+
+        label=regime
+
+    )
+
+ax.set_title("HMM Market Regimes")
+
+ax.legend()
+
+plt.show()
+# ============================================================
+# REGIME COUNTS
+# ============================================================
+
+counts = model_features["Regime"].value_counts()
+
+print(counts)
+
+# ============================================================
+# REGIME CHARACTERISTICS
+# ============================================================
+
+stats_table = (
+
+    model_features
+
+    .groupby("Regime")[
+
+        [
+
+            "NIFTY_Return",
+
+            "Momentum_21",
+
+            "Volatility_21",
+
+            "MA50_Distance",
+
+            "Rolling_Drawdown",
+
+            "VIX"
+
+        ]
+
+    ]
+
+    .mean()
+
+)
+
+print(stats_table.round(4))
+
+# ============================================================
+# SAVE RESULTS
+# ============================================================
+
+model_features.to_csv("regime_predictions.csv")
+
+print("Regime predictions saved.")
+# ============================================================
+# STEP 4 : WALK-FORWARD VALIDATION
+# ============================================================
+
+def walk_forward_splits(
+    n_samples,
+    train_size=756,      # ~3 years
+    test_size=126        # ~6 months
+):
+
+    splits = []
+
+    start = train_size
+
+    while start + test_size <= n_samples:
+
+        train_idx = np.arange(0, start)
+
+        test_idx = np.arange(start, start + test_size)
+
+        splits.append((train_idx, test_idx))
+
+        start += test_size
+
+    return splits
+
+
+splits = walk_forward_splits(len(model_features))
+
+print("Number of folds:", len(splits))
+# ============================================================
+# VISUALIZE WALK FORWARD SPLITS
+# ============================================================
+
+fig, ax = plt.subplots(figsize=(14,4))
+
+for i,(train,test) in enumerate(splits):
+
+    ax.barh(
+        i,
+        train[-1]-train[0],
+        left=train[0],
+        color="steelblue"
+    )
+
+    ax.barh(
+        i,
+        test[-1]-test[0],
+        left=test[0],
+        color="firebrick"
+    )
+
+ax.set_xlabel("Observation")
+
+ax.set_ylabel("Fold")
+
+ax.set_title("Walk Forward Validation")
+
+plt.show()
+# ============================================================
+# PREPARE DATA
+# ============================================================
+
+X_all = model_features[[
+    "NIFTY_Return",
+    "Momentum_21",
+    "Volatility_21",
+    "MA50_Distance",
+    "Rolling_Drawdown",
+    "VIX"
+]]
+
+dates = model_features.index
+
+print(X_all.shape)
+# ============================================================
+# WALK-FORWARD HMM
+# ============================================================
+
+from sklearn.preprocessing import StandardScaler
+from hmmlearn.hmm import GaussianHMM
+
+predicted_states = pd.Series(index=dates, dtype=float)
+
+for fold,(train_idx,test_idx) in enumerate(splits):
+
+    train = X_all.iloc[train_idx]
+
+    test = X_all.iloc[test_idx]
+
+    # -------------------------
+    # Scale using TRAIN ONLY
+    # -------------------------
+
+    scaler = StandardScaler()
+
+    train_scaled = scaler.fit_transform(train)
+
+    test_scaled = scaler.transform(test)
+
+    # -------------------------
+    # Train HMM
+    # -------------------------
+
+    model = GaussianHMM(
+
+        n_components=3,
+
+        covariance_type="full",
+
+        random_state=42,
+
+        n_iter=300
+
+    )
+
+    model.fit(train_scaled)
+
+    # -------------------------
+    # Predict ONLY test period
+    # -------------------------
+
+    states = model.predict(test_scaled)
+
+    predicted_states.iloc[test_idx] = states
+
+    print(f"Fold {fold+1} completed.")
+  # ============================================================
+# CLEAN PREDICTIONS
+# ============================================================
+
+walk_df = model_features.copy()
+
+walk_df["State"] = predicted_states
+
+walk_df = walk_df.dropna()
+
+walk_df["State"] = walk_df["State"].astype(int)
+
+print(walk_df.head())
+# ============================================================
+# LABEL STATES
+# ============================================================
+
+vol_rank = (
+
+    walk_df
+
+    .groupby("State")["Volatility_21"]
+
+    .mean()
+
+    .sort_values()
+
+)
+
+label_map = {
+
+    vol_rank.index[0]:"Bull",
+
+    vol_rank.index[1]:"Bear",
+
+    vol_rank.index[2]:"Crisis"
+
+}
+
+walk_df["Regime"] = walk_df["State"].map(label_map)
+
+print(walk_df["Regime"].value_counts())
+
+# ============================================================
+# REGIME PLOT
+# ============================================================
+
+price_plot = prices.loc[walk_df.index]
+
+colors = {
+
+    "Bull":"green",
+
+    "Bear":"orange",
+
+    "Crisis":"red"
+
+}
+
+fig,ax = plt.subplots(figsize=(16,6))
+
+ax.plot(
+
+    price_plot.index,
+
+    price_plot["NIFTY"],
+
+    color="black"
+
+)
+
+for regime,color in colors.items():
+
+    mask = walk_df["Regime"]==regime
+
+    ax.scatter(
+
+        price_plot.index[mask],
+
+        price_plot["NIFTY"][mask],
+
+        s=6,
+
+        color=color,
+
+        label=regime
+
+    )
+
+ax.legend()
+
+ax.set_title("Walk Forward Regime Detection")
+
+plt.show()
+
+# ============================================================
+# REGIME SUMMARY
+# ============================================================
+
+summary = walk_df.groupby("Regime")[
+
+    [
+
+        "NIFTY_Return",
+
+        "Momentum_21",
+
+        "Volatility_21",
+
+        "MA50_Distance",
+
+        "Rolling_Drawdown",
+
+        "VIX"
+
+    ]
+
+].mean()
+
+print(summary.round(4))
+
+# ============================================================
+# SAVE WALK-FORWARD RESULTS
+# ============================================================
+
+walk_df.to_csv("walk_forward_regimes.csv")
+
+print("Walk-forward predictions saved.")
+
+# ============================================================
+# STEP 5 : PORTFOLIO OPTIMIZATION
+# ============================================================
+
+import cvxpy as cp
+
+print("CVXPY Loaded Successfully")
+# ============================================================
+# ASSET RETURNS
+# ============================================================
+
+asset_returns = returns.loc[walk_df.index][
+    ["NIFTY","GOLD","BOND"]
+]
+
+print(asset_returns.head())
+# ============================================================
+# MINIMUM VARIANCE OPTIMIZER
+# ============================================================
+
+def minimum_variance_portfolio(cov_matrix):
+
+    n = cov_matrix.shape[0]
+
+    w = cp.Variable(n)
+
+    risk = cp.quad_form(w, cov_matrix)
+
+    problem = cp.Problem(
+
+        cp.Minimize(risk),
+
+        [
+
+            cp.sum(w)==1,
+
+            w>=0
+
+        ]
+
+    )
+
+    problem.solve()
+
+    return np.array(w.value).flatten()
+  # ============================================================
+# MAXIMUM RETURN
+# ============================================================
+
+def maximum_return_portfolio(mean_returns):
+
+    n = len(mean_returns)
+
+    w = cp.Variable(n)
+
+    objective = cp.Maximize(mean_returns.values @ w)
+
+    constraints = [
+
+        cp.sum(w)==1,
+
+        w>=0
+
+    ]
+
+    problem = cp.Problem(
+
+        objective,
+
+        constraints
+
+    )
+
+    problem.solve()
+
+    return np.array(w.value).flatten()
+  # ============================================================
+# SHARPE APPROXIMATION
+# ============================================================
+
+def sharpe_portfolio(mean_returns,cov_matrix):
+
+    n = len(mean_returns)
+
+    w = cp.Variable(n)
+
+    objective = cp.Maximize(
+
+        mean_returns.values @ w
+
+        -0.5*cp.quad_form(w,cov_matrix)
+
+    )
+
+    constraints=[
+
+        cp.sum(w)==1,
+
+        w>=0
+
+    ]
+
+    problem=cp.Problem(
+
+        objective,
+
+        constraints
+
+    )
+
+    problem.solve()
+
+    return np.array(w.value).flatten()
+  # ============================================================
+# PORTFOLIO FOR EACH REGIME
+# ============================================================
+
+portfolio_weights = {}
+
+for regime in ["Bull","Bear","Crisis"]:
+
+    idx = walk_df["Regime"]==regime
+
+    regime_returns = asset_returns.loc[idx]
+
+    mean_returns = regime_returns.mean()
+
+    covariance = regime_returns.cov()
+
+    if regime=="Bull":
+
+        weights = sharpe_portfolio(
+
+            mean_returns,
+
+            covariance
+
+        )
+
+    elif regime=="Bear":
+
+        weights = sharpe_portfolio(
+
+            mean_returns*0.5,
+
+            covariance
+
+        )
+
+    else:
+
+        weights = minimum_variance_portfolio(
+
+            covariance
+
+        )
+
+    portfolio_weights[regime]=weights
+  # ============================================================
+# DISPLAY WEIGHTS
+# ============================================================
+
+assets=["NIFTY","GOLD","BOND"]
+
+for regime,weights in portfolio_weights.items():
+
+    print()
+
+    print(regime)
+
+    print("-"*30)
+
+    for asset,weight in zip(assets,weights):
+
+        print(f"{asset:10s}: {weight:.3f}")
+  # ============================================================
+# VISUALIZE WEIGHTS
+# ============================================================
+
+weights_df = pd.DataFrame(
+
+    portfolio_weights,
+
+    index=assets
+
+)
+
+weights_df.plot(
+
+    kind="bar",
+
+    figsize=(10,5)
+
+)
+
+plt.title("Optimal Portfolio Weights")
+
+plt.ylabel("Weight")
+
+plt.show()
+# ============================================================
+# SAVE
+# ============================================================
+
+weights_df.to_csv("portfolio_weights.csv")
+
+print(weights_df)
+
+# ============================================================
+# STEP 6 : DYNAMIC PORTFOLIO
+# ============================================================
+
+assets = ["NIFTY","GOLD","BOND"]
+
+daily_weights = pd.DataFrame(
+    index=walk_df.index,
+    columns=assets,
+    dtype=float
+)
+
+for date in walk_df.index:
+
+    regime = walk_df.loc[date,"Regime"]
+
+    daily_weights.loc[date] = portfolio_weights[regime]
+
+print(daily_weights.head())
+# ============================================================
+# DAILY PORTFOLIO RETURNS
+# ============================================================
+
+aligned_returns = asset_returns.loc[daily_weights.index]
+
+portfolio_returns = (
+    daily_weights * aligned_returns
+).sum(axis=1)
+
+print(portfolio_returns.head())
+
+# ============================================================
+# TRANSACTION COSTS
+# ============================================================
+
+transaction_cost = 0.0005
+
+weight_change = daily_weights.diff().abs().sum(axis=1)
+
+turnover = weight_change.fillna(0)
+
+cost = turnover * transaction_cost
+
+portfolio_returns_after_cost = portfolio_returns - cost
+
+print(cost.head())
+
+# ============================================================
+# EQUITY CURVE
+# ============================================================
+
+equity = np.exp(portfolio_returns_after_cost.cumsum())
+
+print(equity.tail())
+
+# ============================================================
+# EQUAL WEIGHT
+# ============================================================
+
+equal_weights = np.array([1/3,1/3,1/3])
+
+equal_returns = (
+    aligned_returns * equal_weights
+).sum(axis=1)
+
+equal_equity = np.exp(equal_returns.cumsum())
+
+# ============================================================
+# BUY & HOLD NIFTY
+# ============================================================
+
+buyhold_returns = aligned_returns["NIFTY"]
+
+buyhold_equity = np.exp(
+    buyhold_returns.cumsum()
+)
+
+# ============================================================
+# EQUITY CURVES
+# ============================================================
+
+fig,ax = plt.subplots(figsize=(15,6))
+
+ax.plot(
+    equity,
+    label="Dynamic Strategy",
+    linewidth=2
+)
+
+ax.plot(
+    equal_equity,
+    label="Equal Weight"
+)
+
+ax.plot(
+    buyhold_equity,
+    label="Buy & Hold"
+)
+
+ax.legend()
+
+ax.set_title("Portfolio Growth")
+
+plt.show()
+
+# ============================================================
+# DRAWDOWN
+# ============================================================
+
+running_max = equity.cummax()
+
+drawdown = equity/running_max - 1
+
+fig,ax = plt.subplots(figsize=(15,4))
+
+ax.fill_between(
+    drawdown.index,
+    drawdown,
+    0,
+    color="red",
+    alpha=0.4
+)
+
+ax.set_title("Drawdown")
+
+plt.show()
+
+# ============================================================
+# PERFORMANCE METRICS
+# ============================================================
+
+def performance_metrics(returns,equity):
+
+    ann_return = returns.mean()*252
+
+    ann_vol = returns.std()*np.sqrt(252)
+
+    sharpe = ann_return/ann_vol
+
+    downside = returns[returns<0].std()*np.sqrt(252)
+
+    sortino = ann_return/downside
+
+    max_dd = (equity/equity.cummax()-1).min()
+
+    calmar = ann_return/abs(max_dd)
+
+    return pd.Series({
+
+        "Annual Return":ann_return,
+
+        "Annual Volatility":ann_vol,
+
+        "Sharpe":sharpe,
+
+        "Sortino":sortino,
+
+        "Max Drawdown":max_dd,
+
+        "Calmar":calmar
+
+    })
+
+  # ============================================================
+# EVALUATION
+# ============================================================
+
+dynamic_stats = performance_metrics(
+    portfolio_returns_after_cost,
+    equity
+)
+
+equal_stats = performance_metrics(
+    equal_returns,
+    equal_equity
+)
+
+buyhold_stats = performance_metrics(
+    buyhold_returns,
+    buyhold_equity
+)
+
+results = pd.DataFrame({
+
+    "Dynamic":dynamic_stats,
+
+    "Equal Weight":equal_stats,
+
+    "Buy & Hold":buyhold_stats
+
+})
+
+print(results.round(3))
+# ============================================================
+# TURNOVER
+# ============================================================
+
+annual_turnover = turnover.sum()/(len(turnover)/252)
+
+print("Annual Turnover:",round(annual_turnover,2))
+
+# ============================================================
+# SAVE RESULTS
+# ============================================================
+
+results.to_csv("performance_summary.csv")
+
+equity.to_csv("equity_curve.csv")
+
+drawdown.to_csv("drawdown.csv")
+
+print("Results Saved")
+plt.savefig(
+    "figures/equity_curve.png",
+    dpi=300,
+    bbox_inches="tight"
+)
+print("="*60)
+print("FINAL PERFORMANCE SUMMARY")
+print("="*60)
+
+print(results.round(3))
+
+print("\nTransition Matrix\n")
+
+print(transition.round(3))
+
+print()
+
+print("Average Feature Values")
+
+print(stats_table.round(4))
+
+  
+
+
